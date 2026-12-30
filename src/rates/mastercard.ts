@@ -126,7 +126,13 @@ export async function fetchMastercardRate(params: {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new RateError('請求 Mastercard 端點逾時，請稍後再試');
     }
-    throw new RateError('無法連線 Mastercard 端點，請稍後再試');
+    // 帶出底層錯誤碼（ECONNRESET、ENOTFOUND 等），方便判斷是 IP 攔截或網路問題
+    const cause = error instanceof Error
+      ? (error.cause as { code?: string } | undefined)?.code
+      : undefined;
+    const detail = cause || (error instanceof Error ? error.message : String(error));
+    console.error('[mc] 請求 Mastercard 端點失敗:', detail, error);
+    throw new RateError(`無法連線 Mastercard 端點（${detail}），請稍後再試`);
   } finally {
     clearTimeout(timer);
   }
