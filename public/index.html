@@ -107,13 +107,34 @@
     background: var(--card); border-radius: 16px; padding: 10px 14px;
     display: flex; flex-direction: column; gap: 4px; min-width: 0;
   }
+  .control-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .control-label { font-size: 11px; color: var(--muted); }
+  .mini-toggle {
+    border: 0; background: #e6e6ea; color: #6b6b70; border-radius: 999px;
+    padding: 2px 8px; font-family: inherit; font-size: 11px; font-weight: 600;
+    cursor: pointer; flex-shrink: 0; transition: background .15s ease, color .15s ease;
+  }
+  .mini-toggle.active { background: var(--accent); color: #fff; }
   .control-input {
     border: 0; background: transparent; outline: none; width: 100%; min-width: 0;
     font-family: inherit; font-size: 15px; font-weight: 600; color: var(--text);
     padding: 0; margin: 0;
   }
   .control-input::-webkit-calendar-picker-indicator { opacity: .5; }
+  .control-input:disabled { opacity: .4; }
+
+  .reverse-row { margin-top: 6px; display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .reverse-input {
+    width: 110px; border: 0; border-bottom: 1px solid #c7c7cc; background: transparent;
+    text-align: right; font-family: inherit; font-size: 14px; font-weight: 600;
+    color: var(--text); outline: none; padding: 2px 0;
+  }
+  .reverse-input:focus { border-color: var(--accent); }
+  .reverse-input::placeholder { color: #b0b0b5; font-weight: 400; }
+  .reverse-unit { font-size: 12px; color: var(--muted); }
+  .reverse-result { margin-top: 4px; font-size: 12px; color: var(--muted); }
+  .reverse-result.ok { color: var(--text); font-weight: 600; }
+  .reverse-result.err { color: var(--danger); }
   .card.target.loading .value { color: var(--muted); }
   .card.target.error .value { color: var(--muted); }
   .card.target.error .rate { color: var(--danger); }
@@ -209,11 +230,14 @@
       <span class="control-label">交易日期</span>
       <input id="dateInput" class="control-input" type="date">
     </label>
-    <label class="control">
-      <span class="control-label">FTF 手續費 %</span>
+    <div class="control">
+      <div class="control-head">
+        <span class="control-label">FTF 手續費 %</span>
+        <button type="button" id="reverseBtn" class="mini-toggle" aria-pressed="false">反推</button>
+      </div>
       <input id="feeInput" class="control-input" type="number" min="0" max="100" step="0.1"
-             inputmode="decimal" placeholder="0" autocomplete="off">
-    </label>
+             inputmode="decimal" placeholder="0" autocomplete="off" aria-label="FTF 手續費百分比">
+    </div>
   </section>
 
   <section id="targets" aria-label="附屬貨幣"></section>
@@ -221,7 +245,7 @@
   <button type="button" id="addBtn" class="add-btn">＋ 新增附屬貨幣</button>
 
   <footer>
-    Visa／Mastercard 官方卡組織結算匯率；FTF 手續費由上方輸入試算，實際請款依發卡行作業與帳單為準。
+    Visa／Mastercard 官方卡組織結算匯率；FTF 可由上方輸入百分比試算，或開啟「反推」並於各幣別輸入實際扣款反推有效手續費。實際請款依發卡行作業與帳單為準。
   </footer>
 </div>
 
@@ -246,6 +270,8 @@
     amount: 100,
     date: '',
     feePercent: 0,
+    reverseMode: false,
+    charged: new Map(),
     targets: ['SGD', 'EUR', 'CNY', 'HKD', 'GBP', 'JPY'],
     currencies: [],
     zeroDecimal: new Set(),
@@ -347,10 +373,15 @@
     return network + '|' + base + '|' + to + '|' + date;
   }
 
+  function reverseKey(base, date, code) {
+    return base + '|' + date + '|' + code;
+  }
+
   var targetsEl = document.getElementById('targets');
   var amountInput = document.getElementById('amountInput');
   var dateInput = document.getElementById('dateInput');
   var feeInput = document.getElementById('feeInput');
+  var reverseBtn = document.getElementById('reverseBtn');
   var baseBtn = document.getElementById('baseBtn');
   var baseFlag = document.getElementById('baseFlag');
   var baseCode = document.getElementById('baseCode');
@@ -382,13 +413,15 @@
     var amount = state.amount;
     var network = state.network;
     var date = state.date;
-    var feePercent = state.feePercent;
+    var reverseMode = state.reverseMode;
+    var feePercent = reverseMode ? 0 : state.feePercent;
 
     targetsEl.innerHTML = state.targets.map(function (code) {
       var entry = state.rates.get(rateKey(network, base, code, date));
       var value = '…';
       var sub = '查詢中…';
       var feeLine = '';
+      var reverseHtml = '';
       var cls = 'card target loading';
       var resultAction = '';
       var title = sub;
@@ -401,6 +434,21 @@
           (entry.fxDate ? ' · ' + entry.fxDate : '');
         if (feePercent > 0) {
           feeLine = 'FTF ' + feePercent + '% ＋' + formatAmount(feeAmount, code) + ' ' + code;
+        }
+        if (reverseMode) {
+          var chargedRaw = state.charged.get(reverseKey(base, date, code));
+          var chargedText = chargedRaw === undefined ? '' : chargedRaw;
+          var result = reverseResultFor(entry, chargedText);
+          reverseHtml =
+            '<div class="reverse-row">' +
+              '<input class="reverse-input" data-code="' + code + '" type="text" inputmode="decimal"' +
+                ' placeholder="實際扣款" autocomplete="off" spellcheck="false" aria-label="實際扣款 ' + code + '"' +
+                ' value="' + escapeHtml(chargedText) + '">' +
+              '<span class="reverse-unit">' + code + '</span>' +
+            '</div>' +
+            '<div class="reverse-result' + (result.cls ? ' ' + result.cls : '') + '" data-code="' + code + '">' +
+              escapeHtml(result.text) +
+            '</div>';
         }
         title = sub + (feeLine ? ' · ' + feeLine : '');
         cls = 'card target';
@@ -422,10 +470,39 @@
           '<div class="value">' + value + '</div>' +
           '<div class="rate">' + escapeHtml(sub) + '</div>' +
           (feeLine ? '<div class="fee">' + escapeHtml(feeLine) + '</div>' : '') +
+          reverseHtml +
         '</div>' +
         '<button type="button" class="remove" data-action="remove" aria-label="移除 ' + code + '">×</button>' +
       '</div>';
     }).join('');
+  }
+
+  // 反推：actual = expected × (1 + fee/100) → fee = (actual / expected − 1) × 100
+  function reverseResultFor(entry, chargedRaw) {
+    var raw = String(chargedRaw === undefined || chargedRaw === null ? '' : chargedRaw).trim();
+    if (raw === '') return { text: '輸入實際扣款反推 FTF', cls: '' };
+    var charged = Number(raw.replace(/,/g, ''));
+    if (!Number.isFinite(charged) || charged <= 0) {
+      return { text: '請輸入大於 0 的實際扣款', cls: 'err' };
+    }
+    var expected = state.amount * entry.rate;
+    if (!(expected > 0)) return { text: '消費金額需大於 0', cls: 'err' };
+    var percent = (charged / expected - 1) * 100;
+    if (percent < -1e-6) {
+      return { text: '實際扣款低於卡組織換算，無法反推', cls: 'err' };
+    }
+    return { text: '反推 FTF ' + Math.max(0, percent).toFixed(2) + '%', cls: 'ok' };
+  }
+
+  function updateReverseResult(code) {
+    var entry = state.rates.get(rateKey(state.network, state.base, code, state.date));
+    if (!entry || typeof entry.rate !== 'number') return;
+    var el = targetsEl.querySelector('.reverse-result[data-code="' + code + '"]');
+    if (!el) return;
+    var chargedRaw = state.charged.get(reverseKey(state.base, state.date, code));
+    var result = reverseResultFor(entry, chargedRaw);
+    el.textContent = result.text;
+    el.className = 'reverse-result' + (result.cls ? ' ' + result.cls : '');
   }
 
   function ensureRates(codes) {
@@ -577,6 +654,31 @@
     renderTargets();
   });
 
+  reverseBtn.addEventListener('click', function () {
+    state.reverseMode = !state.reverseMode;
+    reverseBtn.classList.toggle('active', state.reverseMode);
+    reverseBtn.setAttribute('aria-pressed', String(state.reverseMode));
+    reverseBtn.textContent = state.reverseMode ? '反推中' : '反推';
+    feeInput.disabled = state.reverseMode;
+    renderTargets();
+  });
+
+  targetsEl.addEventListener('input', function (event) {
+    var input = event.target.closest('.reverse-input');
+    if (!input) return;
+    var card = input.closest('.card');
+    var code = card && card.getAttribute('data-code');
+    if (!code) return;
+    var key = reverseKey(state.base, state.date, code);
+    var raw = input.value.trim();
+    if (raw === '') {
+      state.charged.delete(key);
+    } else {
+      state.charged.set(key, raw);
+    }
+    updateReverseResult(code);
+  });
+
   baseBtn.addEventListener('click', function () {
     openPicker({ mode: 'base' });
   });
@@ -684,6 +786,9 @@
   dateInput.max = utcTodayIso();
   dateInput.min = minDateIso();
   feeInput.value = '';
+  reverseBtn.classList.remove('active');
+  reverseBtn.setAttribute('aria-pressed', 'false');
+  feeInput.disabled = false;
   amountInput.value = String(state.amount);
   renderBase();
   renderTargets();
