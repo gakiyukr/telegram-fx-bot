@@ -101,6 +101,8 @@ npx vercel --prod
 | `ALLOWED_CHAT_IDS` | 選填 | 群組白名單，逗號分隔；留空則不限 |
 | `MC_PROXY` | 選填 | Mastercard 查詢用的代理：`https://[user:pass@]host:port`（TLS HTTP CONNECT，建議）或 `socks5://...`（明文，相容舊設定）；資料中心出口被 Akamai 攔截時使用 |
 | `MC_PROXY_CA` | 選填 | `MC_PROXY` 為自簽 HTTPS proxy 時提供的 CA 憑證 PEM，用於驗證 proxy 身分 |
+| `MC_PROXY_CLIENT_CERT` | 選填 | mTLS client 憑證 PEM（proxy 啟用 `client_authentication` 時必填） |
+| `MC_PROXY_CLIENT_KEY` | 選填 | mTLS client 私鑰 PEM |
 
 ### 4. 註冊 Webhook
 

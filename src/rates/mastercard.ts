@@ -19,6 +19,8 @@
  * 環境變數 MC_PROXY 讓查詢改走代理（僅影響本模組的連線路徑，TLS 指紋仍為 undici）：
  *   MC_PROXY=https://[user:pass@]host:port   # 建議：TLS HTTP CONNECT proxy
  *   MC_PROXY_CA=<PEM>                        # HTTPS proxy 自簽 CA（驗證 proxy 身分）
+ *   MC_PROXY_CLIENT_CERT=<PEM>               # mTLS client 憑證（proxy 要求雙向認證時）
+ *   MC_PROXY_CLIENT_KEY=<PEM>                # mTLS client 私鑰
  *   MC_PROXY=socks5://[user:pass@]host:port  # 明文 SOCKS（相容舊設定）
  */
 
@@ -52,12 +54,18 @@ function describeFetchError(error: unknown): string {
   return [...new Set(parts)].join(' / ').slice(0, 200) || 'unknown';
 }
 
+/** 環境變數中的 PEM 允許以字面 \n 表示換行 */
+function normalizePem(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed.replace(/\\n/g, '\n') : undefined;
+}
+
 /**
  * 依 MC_PROXY 建立僅供本模組使用的連線 dispatcher。
  * 支援：
  *   - socks5:// / socks4://（明文 SOCKS，相容舊設定）
  *   - http:// / https://（HTTP CONNECT proxy；https 以 TLS 連線 proxy，
- *     自簽 CA 以 MC_PROXY_CA 提供 PEM，確保 proxy 帳密與通道受 TLS 保護）
+ *     自簽 CA 以 MC_PROXY_CA 提供 PEM；MC_PROXY_CLIENT_CERT/KEY 提供 mTLS client 憑證）
  * 格式錯誤時記錄警告並回退直連，避免單一環境變數設定錯誤讓整個模組無法載入。
  */
 function buildMcDispatcher(): Dispatcher | undefined {
@@ -66,10 +74,17 @@ function buildMcDispatcher(): Dispatcher | undefined {
   try {
     const url = new URL(raw);
     if (url.protocol === 'http:' || url.protocol === 'https:') {
-      const ca = process.env.MC_PROXY_CA?.trim().replace(/\\n/g, '\n');
+      const ca = normalizePem(process.env.MC_PROXY_CA);
+      const cert = normalizePem(process.env.MC_PROXY_CLIENT_CERT);
+      const key = normalizePem(process.env.MC_PROXY_CLIENT_KEY);
+      const proxyTls = {
+        ...(ca ? { ca } : {}),
+        ...(cert ? { cert } : {}),
+        ...(key ? { key } : {}),
+      };
       return new ProxyAgent({
         uri: raw,
-        ...(ca ? { proxyTls: { ca } } : {}),
+        ...(Object.keys(proxyTls).length > 0 ? { proxyTls } : {}),
       });
     }
     if (url.protocol === 'socks5:' || url.protocol === 'socks5h:' || url.protocol === 'socks4:') {
