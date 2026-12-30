@@ -18,13 +18,16 @@ Visa / Mastercard 卡組織匯率查詢 Telegram Bot，部署於 Vercel Serverle
 ## 網頁換算頁
 
 部署後開啟網站根路徑即可使用換算頁：選擇一個主貨幣與金額，新增多個附屬貨幣，
-即時顯示各幣別換算金額與匯率；右上角切換 Visa / Mastercard。匯率為純匯率（不含發卡行手續費）。
+即時顯示各幣別換算金額與匯率；右上角切換 Visa / Mastercard。
+
+- 交易日期：可選過去 12 個月內的日期，顯示各幣別對應匯率日。
+- FTF 手續費 %：輸入銀行海外交易手續費百分比，金額改為顯示含手續費的實際扣款並列出費用。
 
 頁面透過同源 API 查詢，不需額外設定：
 
 | 端點 | 說明 |
 |---|---|
-| `GET /api/rates?network=visa\|mc&from=USD&to=SGD,EUR` | 多目標幣別匯率查詢（單一失敗不影響其他） |
+| `GET /api/rates?network=visa\|mc&from=USD&to=SGD,EUR&date=YYYY-MM-DD` | 多目標幣別匯率查詢（單一失敗不影響其他；`date` 選填） |
 | `GET /api/currencies` | 支援幣別清單與零小數幣別 |
 
 ## 命令

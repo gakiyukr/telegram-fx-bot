@@ -97,6 +97,23 @@
     margin-top: 3px; font-size: 12px; color: var(--muted);
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
+  .card.target .fee {
+    margin-top: 2px; font-size: 12px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+
+  .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
+  .control {
+    background: var(--card); border-radius: 16px; padding: 10px 14px;
+    display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  }
+  .control-label { font-size: 11px; color: var(--muted); }
+  .control-input {
+    border: 0; background: transparent; outline: none; width: 100%; min-width: 0;
+    font-family: inherit; font-size: 15px; font-weight: 600; color: var(--text);
+    padding: 0; margin: 0;
+  }
+  .control-input::-webkit-calendar-picker-indicator { opacity: .5; }
   .card.target.loading .value { color: var(--muted); }
   .card.target.error .value { color: var(--muted); }
   .card.target.error .rate { color: var(--danger); }
@@ -187,12 +204,24 @@
            autocomplete="off" spellcheck="false" value="100" aria-label="金額">
   </section>
 
+  <section class="controls">
+    <label class="control">
+      <span class="control-label">交易日期</span>
+      <input id="dateInput" class="control-input" type="date">
+    </label>
+    <label class="control">
+      <span class="control-label">FTF 手續費 %</span>
+      <input id="feeInput" class="control-input" type="number" min="0" max="100" step="0.1"
+             inputmode="decimal" placeholder="0" autocomplete="off">
+    </label>
+  </section>
+
   <section id="targets" aria-label="附屬貨幣"></section>
 
   <button type="button" id="addBtn" class="add-btn">＋ 新增附屬貨幣</button>
 
   <footer>
-    Visa／Mastercard 官方卡組織結算匯率，不含發卡行手續費；實際請款依發卡行作業與帳單為準。
+    Visa／Mastercard 官方卡組織結算匯率；FTF 手續費由上方輸入試算，實際請款依發卡行作業與帳單為準。
   </footer>
 </div>
 
@@ -215,6 +244,8 @@
     network: 'visa',
     base: 'USD',
     amount: 100,
+    date: '',
+    feePercent: 0,
     targets: ['SGD', 'EUR', 'CNY', 'HKD', 'GBP', 'JPY'],
     currencies: [],
     zeroDecimal: new Set(),
@@ -303,12 +334,23 @@
     return rate.toPrecision(6);
   }
 
-  function rateKey(network, base, to) {
-    return network + '|' + base + '|' + to;
+  // 與 Vercel 執行環境（UTC）一致，避免本地時區超前造成「日期不可晚於今天」
+  function utcTodayIso() {
+    return new Date().toISOString().slice(0, 10);
+  }
+
+  function minDateIso() {
+    return new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+  }
+
+  function rateKey(network, base, to, date) {
+    return network + '|' + base + '|' + to + '|' + date;
   }
 
   var targetsEl = document.getElementById('targets');
   var amountInput = document.getElementById('amountInput');
+  var dateInput = document.getElementById('dateInput');
+  var feeInput = document.getElementById('feeInput');
   var baseBtn = document.getElementById('baseBtn');
   var baseFlag = document.getElementById('baseFlag');
   var baseCode = document.getElementById('baseCode');
@@ -339,21 +381,33 @@
     var base = state.base;
     var amount = state.amount;
     var network = state.network;
+    var date = state.date;
+    var feePercent = state.feePercent;
 
     targetsEl.innerHTML = state.targets.map(function (code) {
-      var entry = state.rates.get(rateKey(network, base, code));
+      var entry = state.rates.get(rateKey(network, base, code, date));
       var value = '…';
       var sub = '查詢中…';
+      var feeLine = '';
       var cls = 'card target loading';
       var resultAction = '';
+      var title = sub;
 
       if (entry && typeof entry.rate === 'number') {
-        value = formatAmount(amount * entry.rate, code);
-        sub = '1 ' + base + ' → ' + formatRate(entry.rate) + ' ' + code;
+        var converted = amount * entry.rate;
+        var feeAmount = converted * feePercent / 100;
+        value = formatAmount(converted + feeAmount, code);
+        sub = '1 ' + base + ' → ' + formatRate(entry.rate) + ' ' + code +
+          (entry.fxDate ? ' · ' + entry.fxDate : '');
+        if (feePercent > 0) {
+          feeLine = 'FTF ' + feePercent + '% ＋' + formatAmount(feeAmount, code) + ' ' + code;
+        }
+        title = sub + (feeLine ? ' · ' + feeLine : '');
         cls = 'card target';
       } else if (entry && entry.error) {
         value = '—';
         sub = entry.error;
+        title = sub;
         cls = 'card target error';
         resultAction = ' data-action="retry"';
       }
@@ -364,9 +418,10 @@
           '<span>' + code + '</span>' +
           '<span class="chev">▾</span>' +
         '</button>' +
-        '<div class="result"' + resultAction + ' title="' + escapeHtml(sub) + '">' +
+        '<div class="result"' + resultAction + ' title="' + escapeHtml(title) + '">' +
           '<div class="value">' + value + '</div>' +
           '<div class="rate">' + escapeHtml(sub) + '</div>' +
+          (feeLine ? '<div class="fee">' + escapeHtml(feeLine) + '</div>' : '') +
         '</div>' +
         '<button type="button" class="remove" data-action="remove" aria-label="移除 ' + code + '">×</button>' +
       '</div>';
@@ -376,10 +431,11 @@
   function ensureRates(codes) {
     var network = state.network;
     var base = state.base;
+    var date = state.date;
     var need = [];
     codes.forEach(function (to) {
       if (need.indexOf(to) >= 0) return;
-      var k = rateKey(network, base, to);
+      var k = rateKey(network, base, to, date);
       if (!state.rates.has(k) && !state.pending.has(k)) need.push(to);
     });
 
@@ -388,11 +444,12 @@
       return;
     }
 
-    need.forEach(function (to) { state.pending.add(rateKey(network, base, to)); });
+    need.forEach(function (to) { state.pending.add(rateKey(network, base, to, date)); });
 
     var url = '/api/rates?network=' + encodeURIComponent(network) +
       '&from=' + encodeURIComponent(base) +
-      '&to=' + encodeURIComponent(need.join(','));
+      '&to=' + encodeURIComponent(need.join(',')) +
+      (date ? '&date=' + encodeURIComponent(date) : '');
 
     fetch(url)
       .then(function (res) {
@@ -407,23 +464,23 @@
         var seen = {};
         (body.rates || []).forEach(function (item) {
           seen[item.to] = true;
-          var k = rateKey(network, base, item.to);
+          var k = rateKey(network, base, item.to, date);
           state.rates.set(k, item.error
             ? { error: item.error }
             : { rate: item.rate, fxDate: item.fxDate });
         });
         need.forEach(function (to) {
-          if (!seen[to]) state.rates.set(rateKey(network, base, to), { error: '查詢失敗' });
+          if (!seen[to]) state.rates.set(rateKey(network, base, to, date), { error: '查詢失敗' });
         });
       })
       .catch(function (error) {
         var message = error instanceof Error ? error.message : '查詢失敗';
         need.forEach(function (to) {
-          state.rates.set(rateKey(network, base, to), { error: message });
+          state.rates.set(rateKey(network, base, to, date), { error: message });
         });
       })
       .finally(function () {
-        need.forEach(function (to) { state.pending.delete(rateKey(network, base, to)); });
+        need.forEach(function (to) { state.pending.delete(rateKey(network, base, to, date)); });
         renderTargets();
       });
 
@@ -501,6 +558,25 @@
     renderTargets();
   });
 
+  dateInput.addEventListener('change', function () {
+    var value = dateInput.value;
+    if (!value) {
+      value = utcTodayIso();
+      dateInput.value = value;
+    }
+    if (value === state.date) return;
+    state.date = value;
+    ensureRates(state.targets);
+  });
+
+  feeInput.addEventListener('input', function () {
+    var raw = feeInput.value.trim();
+    var value = raw === '' ? 0 : Number(raw);
+    if (!Number.isFinite(value)) value = 0;
+    state.feePercent = Math.min(100, Math.max(0, value));
+    renderTargets();
+  });
+
   baseBtn.addEventListener('click', function () {
     openPicker({ mode: 'base' });
   });
@@ -535,7 +611,7 @@
     } else if (action === 'change') {
       openPicker({ mode: 'change', code: code });
     } else if (action === 'retry') {
-      state.rates.delete(rateKey(state.network, state.base, code));
+      state.rates.delete(rateKey(state.network, state.base, code, state.date));
       ensureRates([code]);
     }
   });
@@ -603,6 +679,11 @@
       });
   }
 
+  state.date = utcTodayIso();
+  dateInput.value = state.date;
+  dateInput.max = utcTodayIso();
+  dateInput.min = minDateIso();
+  feeInput.value = '';
   amountInput.value = String(state.amount);
   renderBase();
   renderTargets();
