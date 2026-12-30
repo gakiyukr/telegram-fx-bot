@@ -29,6 +29,27 @@ const MC_API_BASE = `${MC_ORIGIN}/marketingservices/public/mccom-services/curren
 
 const REQUEST_TIMEOUT_MS = 12_000;
 
+/** 展開 fetch 的巢狀 cause（含 AggregateError.errors），取得實際網路錯誤碼 */
+function describeFetchError(error: unknown): string {
+  const parts: string[] = [];
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4 || value === null || value === undefined) return;
+    if (value instanceof Error) {
+      const code = 'code' in value && typeof value.code === 'string' ? value.code : undefined;
+      const message = value.message || value.name;
+      parts.push(code ? `${message} (${code})` : message);
+      if ('errors' in value && Array.isArray(value.errors)) {
+        for (const inner of value.errors) visit(inner, depth + 1);
+      }
+      if ('cause' in value) visit(value.cause, depth + 1);
+    } else {
+      parts.push(String(value));
+    }
+  };
+  visit(error, 0);
+  return [...new Set(parts)].join(' / ').slice(0, 200) || 'unknown';
+}
+
 /**
  * 依 MC_PROXY 建立僅供本模組使用的連線 dispatcher。
  * 僅支援 socks5:// 與 socks4://；格式錯誤時記錄警告並回退直連，
@@ -126,12 +147,9 @@ export async function fetchMastercardRate(params: {
     if (error instanceof Error && error.name === 'AbortError') {
       throw new RateError('請求 Mastercard 端點逾時，請稍後再試');
     }
-    // 帶出底層錯誤碼（ECONNRESET、ENOTFOUND 等），方便判斷是 IP 攔截或網路問題
-    const cause = error instanceof Error
-      ? (error.cause as { code?: string } | undefined)?.code
-      : undefined;
-    const detail = cause || (error instanceof Error ? error.message : String(error));
-    console.error('[mc] 請求 Mastercard 端點失敗:', detail, error);
+    // 帶出底層錯誤（ECONNRESET、ENOTFOUND 等），方便判斷是 IP 攔截或網路問題
+    const detail = describeFetchError(error);
+    console.error('[mc] 請求 Mastercard 端點失敗:', detail);
     throw new RateError(`無法連線 Mastercard 端點（${detail}），請稍後再試`);
   } finally {
     clearTimeout(timer);
