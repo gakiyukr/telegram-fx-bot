@@ -29,6 +29,14 @@ const VISA_HOSTS = [
 
 const REQUEST_TIMEOUT_MS = 12_000;
 
+/** 上次成功的域名；同一 instance 優先嘗試，減少重複 failover */
+let preferredHost: string | undefined;
+
+function orderedHosts(): string[] {
+  if (!preferredHost) return VISA_HOSTS;
+  return [preferredHost, ...VISA_HOSTS.filter((host) => host !== preferredHost)];
+}
+
 type VisaRateResponse = {
   originalValues?: {
     fromCurrency?: string;
@@ -69,21 +77,44 @@ async function requestWithFailover(
 
   let lastStatus: number | undefined;
 
-  for (const host of VISA_HOSTS) {
+  for (const host of orderedHosts()) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(
-        `https://${host}/cmsapi/fx/rates?${query.toString()}`,
-        { headers: buildHeaders(host), signal: controller.signal }
-      );
-      const text = await response.text();
+      const url = `https://${host}/cmsapi/fx/rates?${query.toString()}`;
+      const response = await fetch(url, {
+        headers: buildHeaders(host),
+        signal: controller.signal,
+        redirect: 'manual',
+      });
+      let text = await response.text();
+      let status = response.status;
 
-      if (!response.ok) {
-        lastStatus = response.status;
-        // 403/429 是該域名的封鎖，換域名可能有效；其他狀態直接放棄
-        if (response.status !== 403 && response.status !== 429) {
-          throw new RateError(`Visa 端點回應 HTTP ${response.status}`);
+      // 部分域名會把 /rates 301 到 /rates/；手動跟隨一次，避免預設跟隨
+      // 在該路徑上長時間卡住。跨域或無 location 時直接換下一個域名。
+      if (status >= 300 && status < 400) {
+        const location = response.headers.get('location');
+        if (location) {
+          const nextUrl = new URL(location, url);
+          if (nextUrl.hostname === host) {
+            const followed = await fetch(nextUrl.toString(), {
+              headers: buildHeaders(host),
+              signal: controller.signal,
+              redirect: 'manual',
+            });
+            text = await followed.text();
+            status = followed.status;
+          }
+        }
+      }
+
+      if (status < 200 || status >= 300) {
+        lastStatus = status;
+        // 403/429 是該域名的封鎖、3xx 是該域名的路徑改寫，換域名可能有效
+        const retryable =
+          status === 403 || status === 429 || (status >= 300 && status < 400);
+        if (!retryable) {
+          throw new RateError(`Visa 端點回應 HTTP ${status}`);
         }
         continue;
       }
@@ -97,7 +128,10 @@ async function requestWithFailover(
 
       const values = parsed?.originalValues;
       const rate = Number(values?.fxRateVisa);
-      if (values && Number.isFinite(rate) && rate > 0) return parsed;
+      if (values && Number.isFinite(rate) && rate > 0) {
+        preferredHost = host;
+        return parsed;
+      }
     } catch (error) {
       if (error instanceof RateError) throw error;
       // 網路錯誤或逾時：換下一個域名
@@ -108,6 +142,9 @@ async function requestWithFailover(
 
   if (lastStatus === 403 || lastStatus === 429) {
     throw new RateError('Visa 端點暫時拒絕請求（Cloudflare 限制），請稍後再試');
+  }
+  if (lastStatus !== undefined && lastStatus >= 300 && lastStatus < 400) {
+    throw new RateError('Visa 端點暫時無法連線，請稍後再試');
   }
   throw new RateError('無法連線 Visa 端點，請稍後再試');
 }

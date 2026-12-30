@@ -15,6 +15,18 @@ Visa / Mastercard 卡組織匯率查詢 Telegram Bot，部署於 Vercel Serverle
 
 兩者共用同一套參數解析、換算策略與輸出格式，差異僅在執行平台與觸發方式。
 
+## 網頁換算頁
+
+部署後開啟網站根路徑即可使用換算頁：選擇一個主貨幣與金額，新增多個附屬貨幣，
+即時顯示各幣別換算金額與匯率；右上角切換 Visa / Mastercard。匯率為純匯率（不含發卡行手續費）。
+
+頁面透過同源 API 查詢，不需額外設定：
+
+| 端點 | 說明 |
+|---|---|
+| `GET /api/rates?network=visa\|mc&from=USD&to=SGD,EUR` | 多目標幣別匯率查詢（單一失敗不影響其他） |
+| `GET /api/currencies` | 支援幣別清單與零小數幣別 |
+
 ## 命令
 
 ```
@@ -82,6 +94,7 @@ npx vercel --prod
 | `TELEGRAM_BOT_TOKEN` | ✅ | BotFather 給的 token |
 | `TELEGRAM_WEBHOOK_SECRET` | 建議 | 隨機字串，用於驗證 webhook 來源 |
 | `ALLOWED_CHAT_IDS` | 選填 | 群組白名單，逗號分隔；留空則不限 |
+| `MC_PROXY` | 選填 | Mastercard 查詢用的 SOCKS5 代理（`socks5://[user:pass@]host:port`）；資料中心出口被 Akamai 攔截時使用 |
 
 ### 4. 註冊 Webhook
 
@@ -145,6 +158,8 @@ Visa 卡組織結算匯率，僅供參考；實際請款金額依發卡行作業
 
 **Visa 需多域名容錯。** 各地區站點共用同一後端，但 Cloudflare 防護各自獨立。
 Vercel 出口 IP 會被部分域名攔截，因此依序嘗試 6 個域名直到成功。
+部分域名會把 `/cmsapi/fx/rates` 301 到 `/cmsapi/fx/rates/`，模組以 `redirect: 'manual'`
+手動跟隨一次，避免預設跟隨在該路徑卡住；成功過的域名會在該 instance 優先嘗試。
 
 **Mastercard 的手續費由端點計算。** 帶入 `bank_fee` 後回傳的 `conversionRate` 已含手續費。
 Visa 則回傳純匯率，手續費於本地計算。兩者最終顯示一致。
@@ -155,11 +170,9 @@ Visa 則回傳純匯率，手續費於本地計算。兩者最終顯示一致。
 ## 開發
 
 ```bash
-npm run smoke              # 核心邏輯測試（17 項，不需網路）
-npm run smoke -- --live    # 含真實端點查詢（20 項）
-
-node --experimental-strip-types scripts/webhook-test.ts   # webhook 邏輯（13 項）
-node --experimental-strip-types scripts/local-server.ts   # 本地 HTTP 伺服器
+npm run smoke              # 核心邏輯測試（23 項，不需網路）
+npm run smoke -- --live    # 含真實端點查詢（27 項）
+npx vercel dev             # 本地啟動（含靜態頁與 API）
 ```
 
 ## 授權
