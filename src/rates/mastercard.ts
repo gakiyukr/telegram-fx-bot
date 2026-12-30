@@ -17,11 +17,13 @@
  *
  * 資料中心出口 IP（如 Vercel）會被 Akamai 連同 IP 信譽一併攔截，此時可透過
  * 環境變數 MC_PROXY 讓查詢改走代理（僅影響本模組的連線路徑，TLS 指紋仍為 undici）：
- *   MC_PROXY=socks5://[user:pass@]host:port
+ *   MC_PROXY=https://[user:pass@]host:port   # 建議：TLS HTTP CONNECT proxy
+ *   MC_PROXY_CA=<PEM>                        # HTTPS proxy 自簽 CA（驗證 proxy 身分）
+ *   MC_PROXY=socks5://[user:pass@]host:port  # 明文 SOCKS（相容舊設定）
  */
 
 import { socksDispatcher } from 'fetch-socks';
-import { fetch as undiciFetch, type Dispatcher } from 'undici';
+import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici';
 import { RateError, type RateQuote } from './types.ts';
 
 const MC_ORIGIN = 'https://www.mastercard.com';
@@ -52,26 +54,39 @@ function describeFetchError(error: unknown): string {
 
 /**
  * 依 MC_PROXY 建立僅供本模組使用的連線 dispatcher。
- * 僅支援 socks5:// 與 socks4://；格式錯誤時記錄警告並回退直連，
- * 避免單一環境變數設定錯誤讓整個模組無法載入。
+ * 支援：
+ *   - socks5:// / socks4://（明文 SOCKS，相容舊設定）
+ *   - http:// / https://（HTTP CONNECT proxy；https 以 TLS 連線 proxy，
+ *     自簽 CA 以 MC_PROXY_CA 提供 PEM，確保 proxy 帳密與通道受 TLS 保護）
+ * 格式錯誤時記錄警告並回退直連，避免單一環境變數設定錯誤讓整個模組無法載入。
  */
 function buildMcDispatcher(): Dispatcher | undefined {
   const raw = process.env.MC_PROXY?.trim();
   if (!raw) return undefined;
   try {
     const url = new URL(raw);
-    const auth = {
-      userId: url.username || undefined,
-      password: url.password || undefined,
-    };
-    return socksDispatcher({
-      type: url.protocol === 'socks4:' ? 4 : 5,
-      host: url.hostname,
-      port: Number(url.port) || 1080,
-      ...auth,
-    });
+    if (url.protocol === 'http:' || url.protocol === 'https:') {
+      const ca = process.env.MC_PROXY_CA?.trim().replace(/\\n/g, '\n');
+      return new ProxyAgent({
+        uri: raw,
+        ...(ca ? { proxyTls: { ca } } : {}),
+      });
+    }
+    if (url.protocol === 'socks5:' || url.protocol === 'socks5h:' || url.protocol === 'socks4:') {
+      const auth = {
+        userId: url.username || undefined,
+        password: url.password || undefined,
+      };
+      return socksDispatcher({
+        type: url.protocol === 'socks4:' ? 4 : 5,
+        host: url.hostname,
+        port: Number(url.port) || 1080,
+        ...auth,
+      });
+    }
+    throw new Error(`不支援的代理協定 ${url.protocol}`);
   } catch (error) {
-    console.error('[mc] MC_PROXY 格式無效，已回退直連:', error instanceof Error ? error.message : error);
+    console.error('[mc] MC_PROXY 設定無效，已回退直連:', error instanceof Error ? error.message : error);
     return undefined;
   }
 }
